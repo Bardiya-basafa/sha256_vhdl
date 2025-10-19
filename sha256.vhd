@@ -3,13 +3,38 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use std.textio.all;
 
-entity sha256_padding is
-end sha256_padding;
+entity sha256 is
+    port(
+        clk : in std_logic;
+        reset: in std_logic;
+        start: in std_logic;
+        message_in : in std_logic_vector(127 downto 0) ;
+        hash_out: out std_logic_vector(255 downto 0) ;
+        done : out std_logic;
+        current_state_out : out std_logic_vector(2 downto 0)
+    );
+end sha256;
 
-architecture behavioral of sha256_padding is
+architecture behavioral of sha256 is
+   
     -- Constant values
     constant INPUT_BITS : natural := 128;
     constant BLOCK_BITS : natural := 512;
+
+    type state_type is (
+        IDLE,
+        PADDING,
+        MESSAGE_SCHEDULING,
+        MAIN_COMPERSSION,
+        COMPRESSION,
+        FINAL_HASH,
+        FINISHED
+    );
+    -- signal clk : std_logic := '0';
+    -- signal stop_simulation : boolean := false;
+    signal current_state : state_type := IDLE;
+    signal round_counter : integer := 0;
+
 
     -- SHA-256 constants K
     type k_array is array (0 to 63) of std_logic_vector(31 downto 0);
@@ -31,6 +56,8 @@ architecture behavioral of sha256_padding is
         x"6a09e667", x"bb67ae85", x"3c6ef372", x"a54ff53a", 
         x"510e527f", x"9b05688c", x"1f83d9ab", x"5be0cd19"
     );
+
+
     
     -- SHA-256 functions
     function ch(x, y, z : std_logic_vector(31 downto 0)) return std_logic_vector is
@@ -102,130 +129,114 @@ architecture behavioral of sha256_padding is
     end function;
     
 begin
-    padding_process: process
+
+   
+
+
+    sha256_process: process(clk,reset)
         variable original_message : std_logic_vector(INPUT_BITS-1 downto 0);
         variable padded_message : std_logic_vector(BLOCK_BITS-1 downto 0);
         variable message_schedule : message_schedule_type;
         variable hash : h_array;
         variable working_vars : h_array;
         variable temp1,temp2 : std_logic_vector(31 downto 0);
+        variable cycle_count : integer := 0;
         variable l : line;
     begin
-        -- Test with a sample 128-bit input
-        original_message := x"61626380000000000000000000000000";
+
+        if reset = '1' then
+            current_state <= IDLE;
+            done <= '0';
+            hash_out <= (others => '0');
+        elsif rising_edge(clk) then
         
-         -- ==================== PART 1: PADDING ====================
-        write(l, string'("--- PART 1: PADDING ---"));
-        writeline(output, l);
-        
-        -- Display original message
-        write(l, string'("Original 128-bit message: "));
-        write(l, to_hex_string(original_message));
-        writeline(output, l);
-        
-        -- Initialize padded message to all zeros
-        padded_message := (others => '0');
-        
-        -- CORRECTED: Place original message at the BEGINNING (MSB side)
-        padded_message(BLOCK_BITS-1 downto BLOCK_BITS-INPUT_BITS) := original_message;
-        
-        -- Append '1' bit immediately after the message
-        padded_message(BLOCK_BITS-INPUT_BITS-1) := '1';
-        
-        -- Set length field (128 bits = 0x0000000000000080)
-        padded_message(63 downto 0) := x"0000000000000080";
-        
-        write(l, string'("Padded message (512 bits): "));
-        write(l, to_hex_string(padded_message));
-        writeline(output, l);
-        writeline(output, l);
+            cycle_count := cycle_count + 1;
+            case current_state is
+                when IDLE => 
+                    -- Test with a sample 128-bit input
+                    original_message := message_in;
+                    
+                    if start = '1' then 
+                        current_state <= PADDING;
+                    end if;
+                when PADDING =>
 
-        -- ==================== PART 2: COMPRESSION ====================
-        write(l, string'("--- PART 2: COMPRESSION ---"));
-        writeline(output, l);
-        for i in 0 to 7 loop
-            hash(i) := H_INIT(i);
-            working_vars(i) := H_INIT(i);
-        end loop;
-        
-        write(l, string'("Init hashes :"));
-        writeline(output, l);
-        for i in 0 to 7 loop
-            write(l, to_hex_string(hash(i)));
-            writeline(output, l);
-            writeline(output, l);
-        end loop;
+                
+                    -- Initialize padded message to all zeros
+                    padded_message := (others => '0');
+                    
+                    -- CORRECTED: Place original message at the BEGINNING (MSB side)
+                    padded_message(BLOCK_BITS-1 downto BLOCK_BITS-INPUT_BITS) := original_message;
+                    
+                    -- Append '1' bit immediately after the message
+                    padded_message(BLOCK_BITS-INPUT_BITS-1) := '1';
+                    
+                    -- Set length field (128 bits = 0x0000000000000080)
+                    padded_message(63 downto 0) := x"0000000000000080";
+                    
+                    current_state <= MESSAGE_SCHEDULING;
 
-        -- Break 512-bit block into 16x 32-bit words
-        for i in 0 to 15 loop
-            message_schedule(i) := padded_message(BLOCK_BITS-1-i*32 downto BLOCK_BITS-32-i*32);
+                when MESSAGE_SCHEDULING =>
+                    for i in 0 to 7 loop
+                        hash(i) := H_INIT(i);
+                        working_vars(i) := H_INIT(i);
+                    end loop;
+                    
+                    -- Break 512-bit block into 16x 32-bit words
+                    for i in 0 to 15 loop
+                        message_schedule(i) := padded_message(BLOCK_BITS-1-i*32 downto BLOCK_BITS-32-i*32);
 
-            -- write(l, string'("W[")); write(l, i); write(l, string'("] = "));
-            -- write(l, to_hex_string(message_schedule(i)));
-            -- writeline(output, l);
+                       
 
-        end loop;
+                    end loop;
+                    current_state <= COMPRESSION;
 
-    
-        -- Break 512-bit block into 16x 32-bit words
-        for i in 16 to 63 loop
-            message_schedule(i) := std_logic_vector(unsigned(gamma1(message_schedule(i-2))) + unsigned(message_schedule(i-7)) + unsigned(gamma0(message_schedule(i-15))) + unsigned(message_schedule(i-16)));
-            -- write(l, string'("W[")); write(l, i); write(l, string'("] = "));
-            -- write(l, to_hex_string(message_schedule(i)));
-            -- writeline(output, l);
-        end loop;
+                when COMPRESSION =>
+                    -- Break 512-bit block into 16x 32-bit words
+                    for i in 16 to 63 loop
+                        message_schedule(i) := std_logic_vector(unsigned(gamma1(message_schedule(i-2))) + unsigned(message_schedule(i-7)) + unsigned(gamma0(message_schedule(i-15))) + unsigned(message_schedule(i-16)));
+                    end loop;
 
-        writeline(output, l);
-        write(l, string'("Starting 64 rounds of compression..."));
-        writeline(output, l);
+                    current_state <= MAIN_COMPERSSION;
+                when MAIN_COMPERSSION =>
+                    -- Main compression loop (64 rounds)
+                    for round in 0 to 63 loop
+                        temp1 := std_logic_vector(unsigned(working_vars(7)) + unsigned(sigma1(working_vars(4))) + unsigned(ch(working_vars(4), working_vars(5), working_vars(6))) + unsigned(K(round)) + unsigned(message_schedule(round))); 
+                        temp2 := std_logic_vector(unsigned(sigma0(working_vars(0))) + unsigned(maj(working_vars(0), working_vars(1), working_vars(2))));
+                        
+                        -- Update working variables
+                        working_vars(7) := working_vars(6);
+                        working_vars(6) := working_vars(5);
+                        working_vars(5) := working_vars(4);
+                        working_vars(4) := std_logic_vector(unsigned(working_vars(3)) + unsigned(temp1));
+                        working_vars(3) := working_vars(2);
+                        working_vars(2) := working_vars(1);
+                        working_vars(1) := working_vars(0);
+                        working_vars(0) := std_logic_vector(unsigned(temp1) + unsigned(temp2));
+                    end loop;
+                    -- Final hash compersion printing
 
-        -- Main compression loop (64 rounds)
-        for round in 0 to 63 loop
-            temp1 := std_logic_vector(unsigned(working_vars(7)) + unsigned(sigma1(working_vars(4))) + unsigned(ch(working_vars(4), working_vars(5), working_vars(6))) + unsigned(K(round)) + unsigned(message_schedule(round))); 
-            temp2 := std_logic_vector(unsigned(sigma0(working_vars(0))) + unsigned(maj(working_vars(0), working_vars(1), working_vars(2))));
-            
-            -- Update working variables
-            working_vars(7) := working_vars(6);
-            working_vars(6) := working_vars(5);
-            working_vars(5) := working_vars(4);
-            working_vars(4) := std_logic_vector(unsigned(working_vars(3)) + unsigned(temp1));
-            working_vars(3) := working_vars(2);
-            working_vars(2) := working_vars(1);
-            working_vars(1) := working_vars(0);
-            working_vars(0) := std_logic_vector(unsigned(temp1) + unsigned(temp2));
-            if (round mod 8 = 0) then
-                write(l, string'("Round ")); write(l, round); 
-                write(l, string'(": a=")); write(l, to_hex_string(working_vars(0)));
-                writeline(output, l);
-            end if;
-        end loop;
-        -- Final hash compersion printing
-        write(l, string'("Final hash compersion : ")); 
-        writeline(output,l);
-        for i in 0 to 7 loop
-            write(l, string'("Round ")); 
-             write(l, i);write(l, string'(":=")); write(l, to_hex_string(working_vars(i)));
-            writeline(output, l);
-        end loop;
+                    current_state <= FINAL_HASH;
+                when FINAL_HASH =>
+                    -- Final hash calculation
+                    for i in 0 to 7 loop
+                        hash(i) := std_logic_vector(unsigned(hash(i)) + unsigned(working_vars(i)));
+                    end loop;
 
-        -- Final hash calculation
-        for i in 0 to 7 loop
-            hash(i) := std_logic_vector(unsigned(hash(i)) + unsigned(working_vars(i)));
-            write(l, string'("H[")); write(l, i); write(l, string'("] = "));
-            write(l, to_hex_string(hash(i)));
-            writeline(output, l);
-        end loop;
+                    current_state <= FINISHED;
+                when FINISHED =>
+                    writeline(output, l);
+                    write(l, string'("ORIGINAL MESSAGE: "));
+                    write(l, to_hex_string(original_message));
+                    writeline(output, l);
 
-        writeline(output, l);
-        write(l, string'("FINAL SHA-256 HASH: "));
-        for i in 0 to 7 loop
-            write(l, to_hex_string(hash(i)));
-        end loop;
-        writeline(output, l);
+                    hash_out <= hash(0) & hash(1) & hash(2) & hash(3) & hash(4) & hash(5) & hash(6) & hash(7);
+                    current_state <= IDLE;
+                    done <= '1';
 
 
-        report "SHA-256 padding completed";
-        wait;
+                end case;
+        end if ;
     end process;
 
 end architecture behavioral;
